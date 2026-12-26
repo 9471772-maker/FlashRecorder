@@ -9,7 +9,7 @@ import Photos
 final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDelegate {
     @Published var status = "Ready"
     @Published var busy = false
-    @Published var recording = false
+    @Published var active = false
     @Published var flashlightEnabled = true
     private let session = AVCaptureSession()
     private let output = AVCaptureMovieFileOutput()
@@ -28,9 +28,9 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
                 status = "Camera and Photos permissions required"; busy = false; return
             }
             guard UIApplication.shared.applicationState == .active else {
-                busy = false; status = "Open the app to record"; return
+                busy = false; status = "Open the app to start"; return
             }
-            status = "Starting recording"
+            status = "Starting"
             let wantTorch = flashlightEnabled
             queue.async { self.configure(useTorch: wantTorch) }
         }
@@ -104,8 +104,8 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
         queue.async {
             if self.stopping { self.output.stopRecording(); return }
             DispatchQueue.main.async {
-                self.recording = true
-                self.status = "Recording video"
+                self.active = true
+                self.status = "Active"
                 UIApplication.shared.isIdleTimerDisabled = true
             }
         }
@@ -115,7 +115,7 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
         let wasBackground = stoppedByBackground
         queue.async { self.cleanup() }
         DispatchQueue.main.async {
-            self.recording = false
+            self.active = false
             self.status = wasBackground ? "Stopped (app backgrounded) — saving" : "Saving video"
             UIApplication.shared.isIdleTimerDisabled = false
         }
@@ -145,21 +145,21 @@ struct RecorderView: View {
     var body: some View {
         VStack(spacing: 24) {
             Text("Flash Recorder").font(.largeTitle.bold())
-            Image(systemName: recorder.recording ? "record.circle.fill" : "flashlight.off.fill")
+            Image(systemName: recorder.active ? "record.circle.fill" : "flashlight.off.fill")
                 .font(.system(size: 76))
-                .foregroundStyle(recorder.recording ? Color.red : Color.primary)
+                .foregroundStyle(recorder.active ? Color.red : Color.primary)
             Text(recorder.status).font(.headline).accessibilityAddTraits(.updatesFrequently)
             Toggle(isOn: $recorder.flashlightEnabled) {
-                Text("Flashlight during recording")
+                Text("Flashlight")
             }
             .disabled(recorder.busy)
             .padding(.horizontal)
-            Button(recorder.busy ? "Stop recording" : "Start recording") {
+            Button(recorder.busy ? "Stop" : "Start recording") {
                 if recorder.busy { recorder.stop() } else { recorder.start() }
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            Text("No preview is shown. Recording stops if you leave the app. Video only.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text("No preview is shown. Stops if you leave the app. Video only.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .padding()
         .onChange(of: phase) { newPhase in
