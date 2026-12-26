@@ -116,7 +116,7 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
         queue.async { self.cleanup() }
         DispatchQueue.main.async {
             self.active = false
-            self.status = wasBackground ? "Stopped (app backgrounded) — saving" : "Saving video"
+            self.status = wasBackground ? "Stopped — saving" : "Saving video"
             UIApplication.shared.isIdleTimerDisabled = false
         }
         if let error, (error as NSError).userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool != true {
@@ -129,7 +129,7 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
             if success { try? FileManager.default.removeItem(at: url) }
             DispatchQueue.main.async {
                 if success {
-                    self.status = wasBackground ? "Saved to Photos (stopped on background)" : "Saved to Photos"
+                    self.status = wasBackground ? "Saved to Photos" : "Saved to Photos"
                 } else {
                     self.status = "Save failed: " + (error?.localizedDescription ?? "Unknown error")
                 }
@@ -154,12 +154,11 @@ struct RecorderView: View {
             }
             .disabled(recorder.busy)
             .padding(.horizontal)
-            Button(recorder.busy ? "Stop" : "Start recording") {
+            Button(recorder.busy ? "Stop" : "Start") {
                 if recorder.busy { recorder.stop() } else { recorder.start() }
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            Text("No preview is shown. Stops if you leave the app. Video only.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .padding()
         .onChange(of: phase) { newPhase in
