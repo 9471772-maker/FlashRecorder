@@ -10,11 +10,13 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
     @Published var status = "Ready"
     @Published var busy = false
     @Published var recording = false
+    @Published var flashlightEnabled = true
     private let session = AVCaptureSession()
     private let output = AVCaptureMovieFileOutput()
     private let queue = DispatchQueue(label: "recorder.capture")
     private var camera: AVCaptureDevice?
     private var stopping = false
+    private var stoppedByBackground = false
 
     func start() {
         guard !busy else { return }
@@ -29,11 +31,12 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
                 busy = false; status = "Open the app to record"; return
             }
             status = "Starting recording"
-            queue.async { self.configure() }
+            let wantTorch = flashlightEnabled
+            queue.async { self.configure(useTorch: wantTorch) }
         }
     }
 
-    private func configure() {
+    private func configure(useTorch: Bool) {
         do {
             session.beginConfiguration()
             session.inputs.forEach { session.removeInput($0) }
@@ -44,8 +47,8 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
             let input: AVCaptureDeviceInput
             do { input = try AVCaptureDeviceInput(device: device) }
             catch { session.commitConfiguration(); throw error }
-            guard session.canAddInput(input), session.canAddOutput(output), device.hasTorch else {
-                session.commitConfiguration(); throw NSError(domain: "Camera or flashlight unavailable", code: 2)
+            guard session.canAddInput(input), session.canAddOutput(output) else {
+                session.commitConfiguration(); throw NSError(domain: "Camera unavailable", code: 2)
             }
             session.addInput(input)
             session.addOutput(output)
@@ -53,10 +56,17 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
             session.commitConfiguration()
             camera = device
             session.startRunning()
-            try device.lockForConfiguration()
-            defer { device.unlockForConfiguration() }
-            try device.setTorchModeOn(level: 0.5)
+            if useTorch && device.hasTorch {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                try device.setTorchModeOn(level: 0.5)
+            } else if device.hasTorch {
+                try device.lockForConfiguration()
+                device.torchMode = .off
+                device.unlockForConfiguration()
+            }
             stopping = false
+            stoppedByBackground = false
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
             output.startRecording(to: url, recordingDelegate: self)
         } catch {
@@ -66,15 +76,20 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
     }
 
     func stop() {
+        stop(byBackground: false)
+    }
+
+    func stop(byBackground: Bool) {
         queue.async {
             self.stopping = true
+            self.stoppedByBackground = byBackground
             if self.output.isRecording { self.output.stopRecording() }
             self.torchOff()
         }
     }
 
     private func torchOff() {
-        if let camera, (try? camera.lockForConfiguration()) != nil {
+        if let camera, camera.hasTorch, (try? camera.lockForConfiguration()) != nil {
             camera.torchMode = .off
             camera.unlockForConfiguration()
         }
@@ -97,10 +112,11 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
     }
 
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo url: URL, from connections: [AVCaptureConnection], error: Error?) {
+        let wasBackground = stoppedByBackground
         queue.async { self.cleanup() }
         DispatchQueue.main.async {
             self.recording = false
-            self.status = "Saving video"
+            self.status = wasBackground ? "Stopped (app backgrounded) — saving" : "Saving video"
             UIApplication.shared.isIdleTimerDisabled = false
         }
         if let error, (error as NSError).userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool != true {
@@ -112,7 +128,11 @@ final class Recorder: NSObject, ObservableObject, AVCaptureFileOutputRecordingDe
         }) { success, error in
             if success { try? FileManager.default.removeItem(at: url) }
             DispatchQueue.main.async {
-                self.status = success ? "Saved to Photos" : "Save failed: " + (error?.localizedDescription ?? "Unknown error")
+                if success {
+                    self.status = wasBackground ? "Saved to Photos (stopped on background)" : "Saved to Photos"
+                } else {
+                    self.status = "Save failed: " + (error?.localizedDescription ?? "Unknown error")
+                }
                 self.busy = false
             }
         }
@@ -123,17 +143,29 @@ struct RecorderView: View {
     @StateObject private var recorder = Recorder()
     @Environment(\.scenePhase) private var phase
     var body: some View {
-        VStack(spacing: 28) {
+        VStack(spacing: 24) {
             Text("Flash Recorder").font(.largeTitle.bold())
             Image(systemName: recorder.recording ? "record.circle.fill" : "flashlight.off.fill")
                 .font(.system(size: 76))
                 .foregroundStyle(recorder.recording ? Color.red : Color.primary)
             Text(recorder.status).font(.headline).accessibilityAddTraits(.updatesFrequently)
-            Button(recorder.busy ? "Stop recording / flashlight" : "Start recording / flashlight") {
+            Toggle(isOn: $recorder.flashlightEnabled) {
+                Text("Flashlight during recording")
+            }
+            .disabled(recorder.busy)
+            .padding(.horizontal)
+            Button(recorder.busy ? "Stop recording" : "Start recording") {
                 if recorder.busy { recorder.stop() } else { recorder.start() }
-            }.buttonStyle(.borderedProminent).controlSize(.large)
-            Text("Video only. Keep this app open. Record only with appropriate consent.").font(.footnote).foregroundStyle(.secondary)
-        }.padding()
-        .onChange(of: phase) { newPhase in if newPhase != .active { recorder.stop() } }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            Text("No preview is shown. Recording stops if you leave the app. Video only.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .padding()
+        .onChange(of: phase) { newPhase in
+            if newPhase != .active && recorder.busy {
+                recorder.stop(byBackground: true)
+            }
+        }
     }
 }
